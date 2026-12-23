@@ -479,9 +479,14 @@ export function pageActionsAndPopupCase() {
       price.id = "formatted-price";
       price.inputMode = "numeric";
       price.value = "$600,000";
-      window.__formattedPricePointerDowns = 0;
-      price.addEventListener("pointerdown", () => window.__formattedPricePointerDowns++);
+      // A humanized fill clicks once before typing; a retry is a click after input.
+      window.__formattedPriceInputs = 0;
+      window.__formattedPriceRetryClicks = 0;
+      price.addEventListener("pointerdown", () => {
+        if (window.__formattedPriceInputs > 0) window.__formattedPriceRetryClicks++;
+      });
       price.addEventListener("input", () => {
+        window.__formattedPriceInputs++;
         const digits = price.value.replace(/\\D/g, "");
         price.value = digits ? "$" + Number(digits).toLocaleString("en-US") : "";
       });
@@ -494,7 +499,7 @@ export function pageActionsAndPopupCase() {
       "page.fill accepts application formatting"
     );
     assertEqual(
-      await source.evaluate("window.__formattedPricePointerDowns"),
+      await source.evaluate("window.__formattedPriceRetryClicks"),
       0,
       "a semantically equivalent formatted value is not typed twice"
     );

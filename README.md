@@ -22,7 +22,7 @@ KamiBrowser is a Chromium browser built for AI agents doing real work on real we
 
 Driving a stock Chrome over CDP gets you flagged as a bot, gives you one throwaway profile and no way to step in. Existing agent browsers fix the shell but still type at machine speed and give you a single identity. KamiBrowser was built to close both gaps.
 
-This repository contains `@kamibrowser/sdk` and the `kami-browser` agent Skill.
+This repository contains `@kamibrowser/sdk`, the `kami-browser` agent Skill, and the `kami/mcp` stdio MCP server.
 
 ## Quick Start
 
@@ -61,7 +61,9 @@ The agent picks the environment, opens the page in its own Space, reads a Snapsh
 | **One account, one environment** | Each environment has isolated cookies and storage, its own fingerprint (time zone, language, hardware, screen, Canvas) and its own HTTP/SOCKS proxy. Ten built-in identity templates — New York, Tokyo, London, Shanghai and more. |
 | **Human-like input, on by default** | The pointer travels along curves and lands at a natural spot inside the element; keys go in one by one with uneven rhythm. On behavior-based bot detection, KamiBrowser is judged human where other agent browsers are flagged. |
 | **Hand-off built in** | `task_handoff` gives you the window for sign-ins, captchas and payments. Touch the page and you're in control; hand it back and the agent continues. |
-| **Parallel Spaces** | Every task runs in a real browser window you can watch from the overview. Many accounts, many tasks, at the same time. |
+| **Parallel Spaces & reuse** | Every task runs in a real browser window you can watch from the overview. Unoccupied background Spaces are automatically claimed and reused instead of spawning duplicate windows. |
+| **Built-in 2FA / OTP** | Encrypted TOTP, Email OTP (webmail tab or HTTP JSON), SMS OTP (loopback webhook, HTTP poll, or Twilio), and page autofill. Secrets stay encrypted natively and are never exposed to agents. |
+| **Cross-platform & auto-update** | macOS (Apple Silicon & Intel), Windows x64, and Linux x64 with background download, SHA-256 verification, and one-click restart updates (plus manual "Check for Updates…"). |
 | **Compact Snapshots** | Structured page text with clickable refs, a fraction of the size of other agent browsers — fewer tokens per look. |
 | **Works with any agent** | A Node SDK, a Skill for Claude Code / Codex / Cursor and more, and an MCP server with tools for environments, tasks and hand-off. |
 
@@ -93,8 +95,16 @@ Measured on an Apple M4 Pro, macOS, same scripts for every tool.
 
 | Path | What it is |
 |---|---|
-| [`package/kami-browser`](package/kami-browser) | `@kamibrowser/sdk` — `TaskSpace`, `Page`, Snapshots with refs, human-like input |
+| [`package/kami-browser`](package/kami-browser) | `@kamibrowser/sdk` — `TaskSpace`, `Page`, Snapshots with refs, human-like input, 2FA/OTP helpers |
 | [`skills/kami-browser`](skills/kami-browser) | The `kami-browser` agent Skill and per-site learnings |
+| [`kami/mcp`](kami/mcp) | Stdio MCP server with typed tools for environments, tasks, hand-off, and 2FA/OTP |
+
+### MCP server
+
+```bash
+claude mcp add kamibrowser -- node /absolute/path/to/kami-browser/kami/mcp/server.mjs
+codex mcp add kamibrowser -- node /absolute/path/to/kami-browser/kami/mcp/server.mjs
+```
 
 ```bash
 cd package/kami-browser

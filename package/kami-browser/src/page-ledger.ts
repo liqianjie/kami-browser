@@ -85,9 +85,26 @@ class LedgerLockedError extends Error {
 
 type LedgerFile = { seq: number; path: string };
 
-/** Stable across Agent rounds and Node-service restarts in one KamiBrowser run. */
-export function runtimeInstanceId(parentPid = process.ppid): string {
-  return `browser-host:${parentPid}`;
+/**
+ * Stable across Agent rounds and Node-service restarts in one KamiBrowser run.
+ *
+ * The binding reports the browser's own pid from the native endpoint. Each
+ * agent round is a new process whose parent is usually the agent's shell, not
+ * the browser, so the parent pid changes between rounds and must only be the
+ * fallback for a binding that does not report the browser pid.
+ */
+export function runtimeInstanceId(
+  browserPid: unknown = bindingBrowserPid(),
+  parentPid = process.ppid,
+): string {
+  return `browser-host:${Number.isInteger(browserPid) && (browserPid as number) > 0 ? browserPid : parentPid}`;
+}
+
+function bindingBrowserPid(): unknown {
+  const kami = (globalThis as { kami?: object }).kami;
+  return (kami as Record<symbol, { browserPid?: unknown } | undefined>)?.[
+    Symbol.for("kamiBrowser.binding")
+  ]?.browserPid;
 }
 
 type AddPageOptions = {
@@ -155,16 +172,37 @@ export class PageLedgerStore {
     spaceId: number,
     targetId: string,
   ): Promise<ManagedPage> {
+    return this.initializeReusedSpace(spaceId, targetId, { openedBy: "agent" });
+  }
+
+  /** Replace any stale state for a reused background space with its initial p1. */
+  async initializeReusedSpace(
+    spaceId: number,
+    targetId: string,
+    options: {
+      openedBy?: PageOrigin;
+      unmanagedTargets?: Array<{ targetId: string; openedBy: PageOrigin }>;
+    } = {},
+  ): Promise<ManagedPage> {
     assertSpaceId(spaceId);
     assertTargetId(targetId);
+    const openedBy = options.openedBy ?? "agent";
+    assertOpenedBy(openedBy);
     const browserInstanceId = await this.#currentBrowserInstanceId();
     await this.#cleanupExpiredLedgers(browserInstanceId);
     const ledger = emptyLedger(spaceId, browserInstanceId);
     const label = nextAutomaticLabel(ledger, new Set());
-    const entry: PageLedgerEntry = { targetId, openedBy: "agent" };
+    const entry: PageLedgerEntry = { targetId, openedBy };
     ledger.initialized = true;
     ledger.usedLabels.push(label);
     ledger.pages[label] = entry;
+    for (const item of options.unmanagedTargets ?? []) {
+      assertTargetId(item.targetId);
+      assertOpenedBy(item.openedBy);
+      if (item.targetId !== targetId) {
+        ledger.unmanagedTargets[item.targetId] = item.openedBy;
+      }
+    }
     await this.#writeLatest(spaceId, ledger);
     return { label, ...entry };
   }
@@ -856,6 +894,12 @@ function assertSpaceId(spaceId: number): void {
 function assertTargetId(targetId: string): void {
   if (typeof targetId !== "string" || targetId.length === 0) {
     throw new TypeError("targetId must be a non-empty string");
+  }
+}
+
+function assertOpenedBy(openedBy: PageOrigin): void {
+  if (openedBy !== "agent" && openedBy !== "unknown") {
+    throw new TypeError('openedBy must be "agent" or "unknown"');
   }
 }
 

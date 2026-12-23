@@ -14,6 +14,11 @@ test("the public API schema contains the v2 entry points and object methods", ()
     "taskSpace",
     "claimTaskSpace",
     "takeOverTaskSpace",
+    "listTotp",
+    "getTotpCode",
+    "fetchEmailOtp",
+    "fetchSmsOtp",
+    "fillOtp",
     "TaskSpace.spaceId",
     "TaskSpace.userPage",
     "TaskSpace.pages",
@@ -52,7 +57,11 @@ test("the public API schema contains the v2 entry points and object methods", ()
 });
 
 test("schema-driven option validation rejects unknown and invalid fields", () => {
-  validatePublicApiOptions("taskSpace", { profileId: "Profile 2" });
+  validatePublicApiOptions("taskSpace", {
+    profileId: "Profile 2",
+    url: "https://example.test/",
+    reuse: false,
+  });
   validatePublicApiOptions("Page.click", {
     button: "left",
     clickCount: 2,
@@ -91,6 +100,14 @@ test("schema-driven option validation rejects unknown and invalid fields", () =>
   assert.throws(
     () => validatePublicApiOptions("taskSpace", { profileId: "" }),
     /taskSpace profileId must be a non-empty string/,
+  );
+  assert.throws(
+    () => validatePublicApiOptions("taskSpace", { url: "" }),
+    /taskSpace url must be a non-empty string/,
+  );
+  assert.throws(
+    () => validatePublicApiOptions("taskSpace", { reuse: "yes" }),
+    /taskSpace reuse must be boolean/,
   );
   assert.throws(
     () => validatePublicApiOptions("Page.click", { trial: true }),

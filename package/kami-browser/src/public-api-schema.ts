@@ -66,17 +66,25 @@ export const PUBLIC_API_SCHEMA: readonly PublicApiEntry[] = [
     name: "listTaskSpaces",
     signature: "await listTaskSpaces()",
     summary:
-      "List Agent-owned and user-owned spaces available to reuse or claim.",
+      "List Agent-owned and user-owned spaces, including visibility (visible), background claimability (claimable), profile matching (isDefaultProfile), and open tabs.",
   },
   {
     name: "taskSpace",
-    signature: "await taskSpace(nameOrId, { profileId? })",
+    signature: "await taskSpace(nameOrId, { profileId?, url?, reuse? })",
     summary:
-      "Reuse or create an Agent-owned task space; a name held by a user-owned space fails with KAMI_TASK_SPACE_NAME_IN_USE. A new space starts with managed Page p1, and profileId applies only when creating it.",
+      "Reuse or create an Agent-owned task space. When given a string name, automatically claims and reuses any unoccupied background space in the target environment (preferring one on the same URL or origin) unless reuse is false; currently displayed spaces are protected and fail with KAMI_TASK_SPACE_NAME_IN_USE. A new or reused space starts with managed Page p1.",
     options: {
       profileId: option(
         "nonEmptyString",
-        "Browser profile id returned by profiles(); new spaces only.",
+        "Browser profile id returned by profiles(); selects the target environment.",
+      ),
+      url: option(
+        "nonEmptyString",
+        "Optional target URL used to prefer reusing a background space/tab already on the same URL or origin.",
+      ),
+      reuse: option(
+        "boolean",
+        "Whether to automatically claim and reuse an unoccupied background space in the same environment (default: true). Pass false to always create a new space.",
       ),
     },
   },
@@ -91,6 +99,83 @@ export const PUBLIC_API_SCHEMA: readonly PublicApiEntry[] = [
     signature: "await takeOverTaskSpace(spaceId)",
     summary:
       "Resume an Agent-owned space after user approval and return TaskSpace.",
+  },
+  {
+    name: "listTotp",
+    signature: "await listTotp()",
+    summary:
+      "List TOTP entries configured in the current environment (never returns secrets).",
+  },
+  {
+    name: "getTotpCode",
+    signature: "await getTotpCode({ id?, query? })",
+    summary:
+      "Generate a live TOTP verification code for an entry permitted for agent access.",
+    options: {
+      id: option("nonEmptyString", "Exact TOTP entry id from listTotp()."),
+      query: option(
+        "nonEmptyString",
+        "Substring match against label, issuer, or account.",
+      ),
+    },
+  },
+  {
+    name: "fetchEmailOtp",
+    signature: "await fetchEmailOtp({ keyword?, notBeforeMs? })",
+    summary:
+      "Read the latest verification code from the environment's configured Email OTP source.",
+    options: {
+      keyword: option(
+        "nonEmptyString",
+        "Optional keyword to prioritize matching codes.",
+      ),
+      notBeforeMs: option(
+        "nonNegativeNumber",
+        "Only consider messages received at or after this Unix ms timestamp.",
+      ),
+    },
+  },
+  {
+    name: "fetchSmsOtp",
+    signature: "await fetchSmsOtp({ keyword?, phone?, notBeforeMs? })",
+    summary:
+      "Read the latest verification code from the configured SMS OTP gateway.",
+    options: {
+      keyword: option(
+        "nonEmptyString",
+        "Optional keyword to prioritize matching codes.",
+      ),
+      phone: option(
+        "nonEmptyString",
+        "Optional phone number override (defaults to environment binding).",
+      ),
+      notBeforeMs: option(
+        "nonNegativeNumber",
+        "Only consider messages received at or after this Unix ms timestamp.",
+      ),
+    },
+  },
+  {
+    name: "fillOtp",
+    signature: "await fillOtp(codeOrOptions)",
+    summary:
+      "Autofill a verification code (raw string or { source: 'totp'|'email'|'sms', ... }) into the active page of the selected task space.",
+    options: {
+      code: option("nonEmptyString", "Explicit verification code to fill."),
+      source: option("string", "Resolve code from a configured OTP source.", [
+        "totp",
+        "email",
+        "sms",
+      ]),
+      id: option("nonEmptyString", "TOTP entry id when source is 'totp'."),
+      query: option("nonEmptyString", "TOTP query when source is 'totp'."),
+      keyword: option("nonEmptyString", "Keyword filter for email/sms OTP."),
+      phone: option("nonEmptyString", "Phone filter when source is 'sms'."),
+      notBeforeMs: option(
+        "nonNegativeNumber",
+        "Only consider messages at or after this Unix ms timestamp.",
+      ),
+    },
   },
   {
     name: "TaskSpace.spaceId",

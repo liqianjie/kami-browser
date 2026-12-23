@@ -242,49 +242,111 @@ export async function useOrCreateTaskSpace(nameOrId) {
 
 async function resolveTaskSpace(
   nameOrId,
-  options: { select?: boolean; op?: string } = {},
+  options: {
+    select?: boolean;
+    op?: string;
+    profileId?: string;
+    url?: string;
+    reuse?: boolean;
+  } = {},
 ) {
   const op = options.op ?? "useOrCreateTaskSpace";
+  const allowReuse = options.reuse !== false;
   const spaces = await listTaskSpaces();
-  const existing = findMatchingTaskSpace(spaces, nameOrId);
-  if (!existing) {
-    if (typeof nameOrId === "number") {
+  if (typeof nameOrId === "number") {
+    const existing = findMatchingTaskSpace(spaces, nameOrId);
+    if (!existing) {
       throw new Error(`task space not found: ${nameOrId}`);
     }
-    return createTaskSpaceResolution(nameOrId, undefined, {
-      select: options.select,
-    });
+    return resolveMatchedTaskSpace(existing, nameOrId, options, op);
   }
+
+  const scopedSpaces = spaces.filter((space) =>
+    matchesTargetProfile(space, options.profileId),
+  );
+  if (options.profileId !== undefined) {
+    const anyNameMatch = findMatchingTaskSpace(spaces, nameOrId);
+    if (
+      anyNameMatch &&
+      (!allowReuse ||
+        !isAutoClaimableBackgroundSpace(anyNameMatch) ||
+        !matchesTargetProfile(anyNameMatch, options.profileId))
+    ) {
+      throw new Error(
+        `taskSpace profileId only applies when creating a new task space; ${JSON.stringify(nameOrId)} already exists`,
+      );
+    }
+  }
+
+  const existing = findMatchingTaskSpace(scopedSpaces, nameOrId);
+  if (existing) {
+    if (isAgentOwned(existing.ownership)) {
+      return {
+        descriptor:
+          options.select === false
+            ? existing
+            : await selectTaskSpace(globalThis.kami, existing, op),
+        created: false,
+      };
+    }
+    if (existing.ownership === "user") {
+      if (!allowReuse || !isAutoClaimableBackgroundSpace(existing)) {
+        if (existing.name === nameOrId) {
+          throw buildKamiError(
+            {
+              error: [
+                `A task space named ${JSON.stringify(nameOrId)} already exists and belongs to the user (id ${existing.id}).`,
+                `Do not take it over on your own. Ask the user whether to work in it; only if they agree, call claimTaskSpace(${existing.id}).`,
+                "Otherwise use a different task space name.",
+              ].join("\n"),
+              error_code: "KAMI_TASK_SPACE_NAME_IN_USE",
+            },
+            op,
+          );
+        }
+        return resolveMatchedTaskSpace(existing, nameOrId, options, op);
+      }
+      // Unoccupied background user space: let it compete in ranked selection so
+      // exact URL / same-origin background spaces win over a same-name match.
+    } else {
+      throw new Error(
+        `${op} cannot use task space ${JSON.stringify(nameOrId)} with ownership ${JSON.stringify(existing.ownership)}`,
+      );
+    }
+  }
+
+  if (allowReuse) {
+    const candidates = rankBackgroundCandidates(
+      scopedSpaces.filter(isAutoClaimableBackgroundSpace),
+      { name: nameOrId, url: options.url },
+    );
+    for (const candidate of candidates) {
+      const claimed = await tryClaimBackgroundSpace(
+        candidate,
+        nameOrId,
+        options,
+        op,
+      );
+      if (claimed) return claimed;
+    }
+  }
+
+  return createTaskSpaceResolution(nameOrId, options.profileId, {
+    select: options.select,
+  });
+}
+
+async function resolveMatchedTaskSpace(existing, nameOrId, options, op) {
   if (isAgentOwned(existing.ownership)) {
     return {
       descriptor:
         options.select === false
           ? existing
-          : await selectTaskSpace(
-              globalThis.kami,
-              existing,
-              "useOrCreateTaskSpace",
-            ),
+          : await selectTaskSpace(globalThis.kami, existing, op),
       created: false,
     };
   }
   if (existing.ownership === "user") {
-    // A name match on a user-owned space is a name collision, not the agent's
-    // task: the user is not "in control" of something the agent started. Report
-    // it the way native createTaskSpace reports a duplicate name.
-    if (typeof nameOrId === "string" && existing.name === nameOrId) {
-      throw buildKamiError(
-        {
-          error: [
-            `A task space named ${JSON.stringify(nameOrId)} already exists and belongs to the user (id ${existing.id}).`,
-            `Do not take it over on your own. Ask the user whether to work in it; only if they agree, call claimTaskSpace(${existing.id}).`,
-            "Otherwise use a different task space name.",
-          ].join("\n"),
-          error_code: "KAMI_TASK_SPACE_NAME_IN_USE",
-        },
-        op,
-      );
-    }
     // Explicitly targeted by id: don't claim it here. Select it as-is; the user
     // stays in control, so KAMI_TASK_SPACE_USER_IN_CONTROL surfaces (as
     // kami-browser's owned guidance, not the raw native text).
@@ -292,56 +354,151 @@ async function resolveTaskSpace(
       descriptor:
         options.select === false
           ? existing
-          : await selectTaskSpace(
-              globalThis.kami,
-              existing,
-              "useOrCreateTaskSpace",
-            ),
+          : await selectTaskSpace(globalThis.kami, existing, op),
       created: false,
     };
   }
   throw new Error(
-    `useOrCreateTaskSpace cannot use task space ${JSON.stringify(nameOrId)} with ownership ${JSON.stringify(existing.ownership)}`,
+    `${op} cannot use task space ${JSON.stringify(nameOrId)} with ownership ${JSON.stringify(existing.ownership)}`,
   );
+}
+
+function matchesTargetProfile(space, profileId?: string) {
+  if (profileId !== undefined && profileId !== "default") {
+    return space.profileId === profileId;
+  }
+  return space.isDefaultProfile !== false;
+}
+
+function isAutoClaimableBackgroundSpace(space) {
+  if (typeof space?.claimable === "boolean") {
+    return space.claimable && space.visible === false;
+  }
+  return space?.visible === false && space?.ownership === "user";
+}
+
+function parseUrlSafe(value: unknown): URL | null {
+  if (typeof value !== "string" || value.length === 0) return null;
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
+function scoreBackgroundCandidate(space, { name, url }) {
+  const targetUrl = parseUrlSafe(url);
+  const tabs = Array.isArray(space.tabs) ? space.tabs : [];
+  if (targetUrl) {
+    const exactMatch = tabs.some((tab) => {
+      const parsed = parseUrlSafe(tab?.url);
+      return parsed ? parsed.href === targetUrl.href : tab?.url === url;
+    });
+    if (exactMatch) return 4;
+    if (targetUrl.origin !== "null") {
+      const originMatch = tabs.some((tab) => {
+        const parsed = parseUrlSafe(tab?.url);
+        return parsed ? parsed.origin === targetUrl.origin : false;
+      });
+      if (originMatch) return 3;
+    }
+  }
+  if (space.name === name || space.taskId === name) return 2;
+  if (space.createdBy === "agent") return 1;
+  return 0;
+}
+
+function rankBackgroundCandidates(spaces, criteria) {
+  return spaces
+    .map((space, index) => ({
+      space,
+      index,
+      score: scoreBackgroundCandidate(space, criteria),
+    }))
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((entry) => entry.space);
+}
+
+async function tryClaimBackgroundSpace(candidate, name, options, op) {
+  const kami = globalThis.kami;
+  if (!kami || typeof kami.claimTaskSpace !== "function") {
+    return null;
+  }
+  const id = taskSpaceNumericId(candidate, op);
+  let rawClaimed;
+  try {
+    rawClaimed = await invokeKami(op, () =>
+      kami.claimTaskSpace(id, name, { requireBackground: true }),
+    );
+  } catch (error) {
+    if (
+      error?.error_code === "KAMI_TASK_SPACE_FOREGROUND" ||
+      error?.error_code === "KAMI_TASK_SPACE_UNAVAILABLE"
+    ) {
+      return null;
+    }
+    throw error;
+  }
+  const claimed = normalizeTaskSpace(rawClaimed);
+  if (!claimed) {
+    throw new Error(`${op} returned an invalid task space`);
+  }
+  taskSpaceNumericId(claimed, op);
+  const descriptor = {
+    ...claimed,
+    ownership: "agent",
+    createdBy: candidate.createdBy ?? claimed.createdBy,
+  };
+  return {
+    descriptor:
+      options.select === false
+        ? descriptor
+        : await selectTaskSpace(kami, descriptor, op),
+    created: false,
+    reused: {
+      url: options.url,
+      createdBy: candidate.createdBy ?? claimed.createdBy,
+    },
+  };
 }
 
 /**
  * Return the v2 object handle for an existing task space, or create the space
- * when a string name does not exist.
+ * when a string name does not exist. By default, unoccupied background spaces
+ * in the target environment are automatically claimed and reused.
  * @param {string|number} nameOrId Task space name or numeric id.
- * @param {{profileId?:string}} [options] Creation options for a new named space.
+ * @param {{profileId?:string,url?:string,reuse?:boolean}} [options] Resolution/creation options for a named space.
  * @returns {Promise<import('./page-model.js').TaskSpace>}
  */
 export async function taskSpace(
   nameOrId,
-  options: { profileId?: string } = {},
+  options: { profileId?: string; url?: string; reuse?: boolean } = {},
 ) {
   assertTaskSpaceLocator("taskSpace", nameOrId);
   validatePublicApiOptions("taskSpace", options);
-  const { profileId } = options;
-  if (profileId === undefined) {
-    return initializeResolvedTaskSpace(
-      await resolveTaskSpace(nameOrId, { select: false, op: "taskSpace" }),
-    );
-  }
-  if (typeof nameOrId !== "string") {
+  const { profileId, url, reuse } = options;
+  if (typeof nameOrId !== "string" && profileId !== undefined) {
     throw new TypeError(
       "taskSpace profileId can only be used with a new task-space name",
     );
   }
-  const existing = findMatchingTaskSpace(await listTaskSpaces(), nameOrId);
-  if (existing) {
-    throw new Error(
-      `taskSpace profileId only applies when creating a new task space; ${JSON.stringify(nameOrId)} already exists`,
-    );
-  }
   return initializeResolvedTaskSpace(
-    await createTaskSpaceResolution(nameOrId, profileId, { select: false }),
+    await resolveTaskSpace(nameOrId, {
+      select: false,
+      op: "taskSpace",
+      profileId,
+      url,
+      reuse,
+    }),
   );
 }
 
 async function initializeResolvedTaskSpace(resolution) {
   const task = createTaskSpaceHandle(resolution.descriptor);
+  if (resolution.reused) {
+    await initializeTaskSpaceHandle(task, { reused: resolution.reused });
+    return task;
+  }
   if (!resolution.created) {
     await initializeTaskSpaceHandle(task);
     return task;
@@ -706,6 +863,70 @@ export async function learnContext(url = undefined) {
   });
 }
 
+/**
+ * List TOTP entries configured for the current environment (never returns secrets).
+ * @param {{spaceId?:number}} [options]
+ */
+export async function listTotp(options = {}) {
+  const kami = globalThis.kami;
+  if (!kami || typeof kami.listTotp !== "function") {
+    throw new Error("listTotp requires kami.listTotp");
+  }
+  return invokeKami("listTotp", () => kami.listTotp(options));
+}
+
+/**
+ * Generate a live TOTP verification code for the current environment.
+ * @param {string|{id?:string,query?:string,spaceId?:number}} [options]
+ */
+export async function getTotpCode(options = {}) {
+  const kami = globalThis.kami;
+  if (!kami || typeof kami.getTotpCode !== "function") {
+    throw new Error("getTotpCode requires kami.getTotpCode");
+  }
+  return invokeKami("getTotpCode", () => kami.getTotpCode(options));
+}
+
+/**
+ * Read the latest verification code from the configured Email OTP source.
+ * @param {{keyword?:string,notBeforeMs?:number,spaceId?:number}} [options]
+ */
+export async function fetchEmailOtp(options = {}) {
+  const kami = globalThis.kami;
+  if (!kami || typeof kami.fetchEmailOtp !== "function") {
+    throw new Error("fetchEmailOtp requires kami.fetchEmailOtp");
+  }
+  return invokeKami("fetchEmailOtp", () => kami.fetchEmailOtp(options));
+}
+
+/**
+ * Read the latest verification code from the configured SMS OTP gateway.
+ * @param {{keyword?:string,phone?:string,notBeforeMs?:number,spaceId?:number}} [options]
+ */
+export async function fetchSmsOtp(options = {}) {
+  const kami = globalThis.kami;
+  if (!kami || typeof kami.fetchSmsOtp !== "function") {
+    throw new Error("fetchSmsOtp requires kami.fetchSmsOtp");
+  }
+  return invokeKami("fetchSmsOtp", () => kami.fetchSmsOtp(options));
+}
+
+/**
+ * Autofill an OTP code into the active page of the selected task space.
+ * Pass a raw code string or `{ source: 'totp'|'email'|'sms', id?, query?, keyword?, phone?, notBeforeMs? }`.
+ * @param {string|{code?:string,source?:'totp'|'email'|'sms',id?:string,query?:string,keyword?:string,phone?:string,notBeforeMs?:number}} codeOrOptions
+ */
+export async function fillOtp(codeOrOptions) {
+  const kami = globalThis.kami;
+  if (!kami || typeof kami.fillOtp !== "function") {
+    throw new Error("fillOtp requires kami.fillOtp");
+  }
+  if (typeof codeOrOptions === "object" && codeOrOptions !== null) {
+    validatePublicApiOptions("fillOtp", codeOrOptions);
+  }
+  return invokeKami("fillOtp", () => kami.fillOtp(codeOrOptions));
+}
+
 export function helperContext(
   extra: any = {},
   {
@@ -740,6 +961,11 @@ export function helperContext(
     handOffTaskSpace,
     takeOverTaskSpace,
     waitForAgentControl,
+    listTotp,
+    getTotpCode,
+    fetchEmailOtp,
+    fetchSmsOtp,
+    fillOtp,
     ...extra,
   };
   return {

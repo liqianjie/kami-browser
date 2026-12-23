@@ -134,6 +134,11 @@ type TaskSpaceDescriptor = {
   createdBy?: string;
   ownership?: string;
   recentTabTitles?: string[];
+  profileId?: string;
+  isDefaultProfile?: boolean;
+  visible?: boolean;
+  claimable?: boolean;
+  tabs?: Array<{ index: number; url: string; title: string; active: boolean }>;
 };
 
 /**
@@ -450,6 +455,14 @@ type LedgerPort = {
   initializeCreatedSpace(
     spaceId: number,
     targetId: string,
+  ): Promise<ManagedPage>;
+  initializeReusedSpace(
+    spaceId: number,
+    targetId: string,
+    options?: {
+      openedBy?: PageOrigin;
+      unmanagedTargets?: Array<{ targetId: string; openedBy: PageOrigin }>;
+    },
   ): Promise<ManagedPage>;
   addPage(
     spaceId: number,
@@ -872,6 +885,7 @@ const unmanagedPageConstructorToken = Symbol("UnmanagedPage");
 const captureUserBoundaryToken = Symbol("captureUserBoundary");
 const initializeTaskSpaceToken = Symbol("initializeTaskSpace");
 const initializeCreatedSpaceToken = Symbol("initializeCreatedSpace");
+const initializeReusedSpaceToken = Symbol("initializeReusedSpace");
 const rollbackCreatedTaskSpaceToken = Symbol("rollbackCreatedTaskSpace");
 const describeMissingPageToken = Symbol("describeMissingPage");
 
@@ -993,6 +1007,42 @@ function defaultHumanizer(): Humanizer | null {
   return cachedHumanizer.humanizer;
 }
 
+function isBlankOrNewTabUrl(url: unknown): boolean {
+  if (typeof url !== "string" || url.length === 0) return true;
+  return url === "about:blank" || url.startsWith("chrome://newtab");
+}
+
+function findMatchingReusedTab(
+  tabs: RuntimeTab[],
+  targetUrl?: string,
+): RuntimeTab | undefined {
+  if (typeof targetUrl !== "string" || targetUrl.length === 0) return undefined;
+  let parsedTarget: URL;
+  try {
+    parsedTarget = new URL(targetUrl);
+  } catch {
+    return tabs.find((tab) => tab.url === targetUrl);
+  }
+  const exact = tabs.find((tab) => {
+    if (typeof tab.url !== "string" || tab.url.length === 0) return false;
+    try {
+      return new URL(tab.url).href === parsedTarget.href;
+    } catch {
+      return tab.url === targetUrl;
+    }
+  });
+  if (exact) return exact;
+  if (parsedTarget.origin === "null") return undefined;
+  return tabs.find((tab) => {
+    if (typeof tab.url !== "string" || tab.url.length === 0) return false;
+    try {
+      return new URL(tab.url).origin === parsedTarget.origin;
+    } catch {
+      return false;
+    }
+  });
+}
+
 /**
  * Create a TaskSpace object around a resolved native task-space descriptor.
  * The helper layer owns name/id resolution; this layer owns page identity and
@@ -1037,10 +1087,18 @@ export async function captureTaskSpaceUserBoundary(
 /** Initialize Page state and round-local discovery before exposing a TaskSpace. */
 export async function initializeTaskSpaceHandle(
   task: TaskSpace,
-  options: { created?: boolean } = {},
+  options: {
+    created?: boolean;
+    reused?: { url?: string; createdBy?: string };
+  } = {},
 ): Promise<void> {
   if (options.created) {
     await task.initializeCreatedSpace(initializeCreatedSpaceToken);
+  } else if (options.reused) {
+    await task.initializeReusedSpace(
+      initializeReusedSpaceToken,
+      options.reused,
+    );
   }
   await task.initializeBackgroundPageDiscovery(initializeTaskSpaceToken);
 }
@@ -1099,6 +1157,57 @@ class TaskSpace {
       const page = await this.#services.ledger.initializeCreatedSpace(
         this.id,
         targetId,
+      );
+      this.#services.setPreferredTarget(page.targetId);
+    });
+  }
+
+  async initializeReusedSpace(
+    token: symbol,
+    options: { url?: string; createdBy?: string } = {},
+  ): Promise<void> {
+    if (token !== initializeReusedSpaceToken) {
+      throw new TypeError("reused-space initialization is internal");
+    }
+    if (this.ownership !== "agent") {
+      throw new Error("only a claimed Agent TaskSpace can initialize p1");
+    }
+    await this.#services.gate.withSpace(this.id, async () => {
+      const tabs = await this.#services.listTabs();
+      const matched = findMatchingReusedTab(tabs, options.url);
+      let targetId: string;
+      let openedBy: PageOrigin = "agent";
+      if (matched) {
+        targetId = matched.targetId;
+        openedBy = options.createdBy === "agent" ? "agent" : "unknown";
+        if (!matched.active) {
+          await this.#services
+            .cdp("Target.activateTarget", { targetId })
+            .catch(() => {});
+        }
+      } else if (tabs.length > 0) {
+        const active = tabs.find((tab) => tab.active) ?? tabs[0];
+        if (options.createdBy === "agent" || isBlankOrNewTabUrl(active.url)) {
+          targetId = active.targetId;
+          openedBy = "agent";
+        } else {
+          targetId = await this.#services.createTab("about:blank");
+          openedBy = "agent";
+        }
+      } else {
+        targetId = await this.#services.createTab("about:blank");
+        openedBy = "agent";
+      }
+      const otherOrigin: PageOrigin =
+        options.createdBy === "agent" ? "agent" : "unknown";
+      const latestTabs = await this.#services.listTabs();
+      const unmanagedTargets = latestTabs
+        .filter((tab) => tab.targetId !== targetId)
+        .map((tab) => ({ targetId: tab.targetId, openedBy: otherOrigin }));
+      const page = await this.#services.ledger.initializeReusedSpace(
+        this.id,
+        targetId,
+        { openedBy, unmanagedTargets },
       );
       this.#services.setPreferredTarget(page.targetId);
     });

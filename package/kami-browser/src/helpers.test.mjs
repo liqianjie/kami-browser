@@ -1467,3 +1467,433 @@ test("waitForAgentControl propagates non-user-control snapshot errors", async ()
     },
   );
 });
+
+test("taskSpace prioritizes unoccupied background spaces by URL, origin, name, agent, then any", async () => {
+  const scenarios = [
+    {
+      label: "exact URL beats origin, name, agent, and other",
+      url: "https://shop.example/orders",
+      expectedId: 5,
+    },
+    {
+      label: "same origin beats name, agent, and other",
+      url: "https://shop.example/settings",
+      expectedId: 4,
+    },
+    {
+      label: "same name beats agent and other",
+      url: "https://unrelated.example/",
+      expectedId: 3,
+    },
+  ];
+  for (const scenario of scenarios) {
+    const claimed = [];
+    await withKami(
+      {
+        async listTaskSpaces() {
+          return {
+            taskSpaces: [
+              {
+                id: 1,
+                name: "Foreground",
+                ownership: "user",
+                createdBy: "user",
+                visible: true,
+                claimable: false,
+                isDefaultProfile: true,
+                tabs: [
+                  {
+                    index: 0,
+                    url: "https://shop.example/orders",
+                    active: true,
+                  },
+                ],
+              },
+              {
+                id: 2,
+                name: "Other Env",
+                ownership: "user",
+                createdBy: "user",
+                visible: false,
+                claimable: true,
+                isDefaultProfile: false,
+                profileId: "Profile 2",
+                tabs: [
+                  {
+                    index: 0,
+                    url: "https://shop.example/orders",
+                    active: true,
+                  },
+                ],
+              },
+              {
+                id: 6,
+                name: "Any User Bg",
+                ownership: "user",
+                createdBy: "user",
+                visible: false,
+                claimable: true,
+                isDefaultProfile: true,
+                tabs: [
+                  { index: 0, url: "https://news.example/", active: true },
+                ],
+              },
+              {
+                id: 7,
+                name: "Idle Agent Bg",
+                ownership: "user",
+                createdBy: "agent",
+                visible: false,
+                claimable: true,
+                isDefaultProfile: true,
+                tabs: [
+                  { index: 0, url: "https://docs.example/", active: true },
+                ],
+              },
+              {
+                id: 3,
+                name: "check orders",
+                ownership: "user",
+                createdBy: "user",
+                visible: false,
+                claimable: true,
+                isDefaultProfile: true,
+                tabs: [
+                  { index: 0, url: "https://other.example/", active: true },
+                ],
+              },
+              {
+                id: 4,
+                name: "Origin Bg",
+                ownership: "user",
+                createdBy: "user",
+                visible: false,
+                claimable: true,
+                isDefaultProfile: true,
+                tabs: [
+                  { index: 0, url: "https://shop.example/home", active: true },
+                ],
+              },
+              {
+                id: 5,
+                name: "Exact Bg",
+                ownership: "user",
+                createdBy: "user",
+                visible: false,
+                claimable: true,
+                isDefaultProfile: true,
+                tabs: [
+                  {
+                    index: 0,
+                    url: "https://shop.example/orders",
+                    active: true,
+                  },
+                ],
+              },
+            ],
+          };
+        },
+        async claimTaskSpace(id, name, opts) {
+          claimed.push([id, name, opts]);
+          return { id, taskId: name, name, visible: false };
+        },
+        useTaskSpace() {},
+        async listTabs() {
+          return {
+            tabs: [{ targetId: "t-matched", url: scenario.url, active: true }],
+          };
+        },
+      },
+      async () => {
+        const task = await taskSpace("check orders", { url: scenario.url });
+        assert.equal(task.spaceId, scenario.expectedId, scenario.label);
+      },
+    );
+    assert.deepEqual(claimed, [
+      [scenario.expectedId, "check orders", { requireBackground: true }],
+    ]);
+  }
+});
+
+test("taskSpace reuses any unoccupied background user space and creates a separate p1 tab when URLs differ", async () => {
+  const calls = [];
+  const tabsBySpace = new Map([
+    [
+      20,
+      [
+        {
+          targetId: "user-tab-1",
+          url: "https://mail.example/inbox",
+          active: true,
+        },
+      ],
+    ],
+  ]);
+  await withKami(
+    {
+      async listTaskSpaces() {
+        return {
+          taskSpaces: [
+            {
+              id: 1,
+              name: "Current Space",
+              ownership: "user",
+              createdBy: "user",
+              visible: true,
+              claimable: false,
+              isDefaultProfile: true,
+            },
+            {
+              id: 20,
+              name: "Mail",
+              ownership: "user",
+              createdBy: "user",
+              visible: false,
+              claimable: true,
+              isDefaultProfile: true,
+              tabs: [
+                { index: 0, url: "https://mail.example/inbox", active: true },
+              ],
+            },
+          ],
+        };
+      },
+      async claimTaskSpace(id, name, opts) {
+        calls.push(["claimTaskSpace", id, name, opts]);
+        return { id, taskId: name, name, visible: false };
+      },
+      useTaskSpace(id) {
+        calls.push(["useTaskSpace", id]);
+        return id;
+      },
+      async listTabs() {
+        return { tabs: tabsBySpace.get(20) };
+      },
+      async createTab(url) {
+        calls.push(["createTab", url]);
+        tabsBySpace
+          .get(20)
+          .push({ targetId: "agent-tab-p1", url, active: true });
+        return { targetId: "agent-tab-p1" };
+      },
+      async completeTaskSpace() {
+        calls.push(["completeTaskSpace"]);
+      },
+      async closeTaskSpace() {
+        calls.push(["closeTaskSpace"]);
+      },
+      sendCDPMessage(raw) {
+        const msg = JSON.parse(raw);
+        calls.push(["cdp", msg.method, msg.params]);
+        if (msg.method === "Target.closeTarget") {
+          const list = tabsBySpace.get(20);
+          const idx = list.findIndex((t) => t.targetId === msg.params.targetId);
+          if (idx >= 0) list.splice(idx, 1);
+          setImmediate(() =>
+            this.onCDPMessage?.(
+              JSON.stringify({ id: msg.id, result: { success: true } }),
+            ),
+          );
+        } else {
+          setImmediate(() =>
+            this.onCDPMessage?.(JSON.stringify({ id: msg.id, result: {} })),
+          );
+        }
+      },
+    },
+    async () => {
+      const task = await taskSpace("docs lookup", {
+        url: "https://docs.example/",
+      });
+      assert.equal(task.spaceId, 20);
+      const pages = await task.pages();
+      assert.equal(pages.length, 1);
+      assert.equal(pages[0].label, "p1");
+      assert.equal(pages[0].targetId, "agent-tab-p1");
+      assert.equal(pages[0].openedBy, "agent");
+
+      const receipt = await task.finish({ keep: [] });
+      assert.equal(receipt.closedSpace, false);
+      assert.equal(receipt.preservedUnmanagedCount, 1);
+      assert.deepEqual(
+        tabsBySpace.get(20).map((t) => t.targetId),
+        ["user-tab-1"],
+      );
+    },
+  );
+  assert.ok(calls.some(([op]) => op === "completeTaskSpace"));
+  assert.ok(!calls.some(([op]) => op === "closeTaskSpace"));
+});
+
+test("taskSpace protects matched user tab with openedBy=unknown when reusing on matching URL", async () => {
+  const calls = [];
+  await withKami(
+    {
+      async listTaskSpaces() {
+        return {
+          taskSpaces: [
+            {
+              id: 30,
+              name: "Shop",
+              ownership: "user",
+              createdBy: "user",
+              visible: false,
+              claimable: true,
+              isDefaultProfile: true,
+              tabs: [
+                { index: 0, url: "https://shop.example/cart", active: false },
+              ],
+            },
+          ],
+        };
+      },
+      async claimTaskSpace(id, name, opts) {
+        calls.push(["claimTaskSpace", id, name, opts]);
+        return { id, taskId: name, name, visible: false };
+      },
+      useTaskSpace() {},
+      async listTabs() {
+        return {
+          tabs: [
+            {
+              targetId: "user-home",
+              url: "https://news.example/",
+              active: true,
+            },
+            {
+              targetId: "user-cart",
+              url: "https://shop.example/cart",
+              active: false,
+            },
+          ],
+        };
+      },
+      async completeTaskSpace() {
+        calls.push(["completeTaskSpace"]);
+      },
+      sendCDPMessage(raw) {
+        const msg = JSON.parse(raw);
+        calls.push(["cdp", msg.method, msg.params]);
+        setImmediate(() =>
+          this.onCDPMessage?.(JSON.stringify({ id: msg.id, result: {} })),
+        );
+      },
+    },
+    async () => {
+      const task = await taskSpace("check cart", {
+        url: "https://shop.example/cart",
+      });
+      const pages = await task.pages();
+      assert.equal(pages[0].label, "p1");
+      assert.equal(pages[0].targetId, "user-cart");
+      assert.equal(pages[0].openedBy, "unknown");
+      const receipt = await task.finish({ keep: [] });
+      assert.equal(receipt.closedSpace, false);
+    },
+  );
+  assert.ok(
+    calls.some(
+      ([op, method, params]) =>
+        op === "cdp" &&
+        method === "Target.activateTarget" &&
+        params.targetId === "user-cart",
+    ),
+  );
+  assert.ok(calls.some(([op]) => op === "completeTaskSpace"));
+});
+
+test("taskSpace falls back to next background space or creates a new space on foreground race or reuse:false", async () => {
+  const calls = [];
+  await withKami(
+    {
+      async listTaskSpaces() {
+        return {
+          taskSpaces: [
+            {
+              id: 40,
+              name: "Raced",
+              ownership: "user",
+              createdBy: "agent",
+              visible: false,
+              claimable: true,
+              isDefaultProfile: true,
+            },
+            {
+              id: 41,
+              name: "Backup",
+              ownership: "user",
+              createdBy: "user",
+              visible: false,
+              claimable: true,
+              isDefaultProfile: true,
+            },
+          ],
+        };
+      },
+      async claimTaskSpace(id, name) {
+        calls.push(["claimTaskSpace", id, name]);
+        if (id === 40) {
+          return {
+            error: "Task space 40 is currently displayed to the user",
+            error_code: "KAMI_TASK_SPACE_FOREGROUND",
+          };
+        }
+        return { id, taskId: name, name, visible: false };
+      },
+      useTaskSpace() {},
+      async listTabs() {
+        return {
+          tabs: [{ targetId: "t-41", url: "about:blank", active: true }],
+        };
+      },
+    },
+    async () => {
+      const task = await taskSpace("fallback task");
+      assert.equal(task.spaceId, 41);
+    },
+  );
+  assert.deepEqual(calls, [
+    ["claimTaskSpace", 40, "fallback task"],
+    ["claimTaskSpace", 41, "fallback task"],
+  ]);
+
+  const noReuseCalls = [];
+  await withKami(
+    {
+      async listTaskSpaces() {
+        return {
+          taskSpaces: [
+            {
+              id: 50,
+              name: "Bg",
+              ownership: "user",
+              createdBy: "user",
+              visible: false,
+              claimable: true,
+              isDefaultProfile: true,
+            },
+          ],
+        };
+      },
+      async claimTaskSpace(id) {
+        noReuseCalls.push(["claimTaskSpace", id]);
+        return { id, taskId: "Bg", name: "Bg" };
+      },
+      async createTaskSpace(name) {
+        noReuseCalls.push(["createTaskSpace", name]);
+        return { id: 51, taskId: name, name };
+      },
+      useTaskSpace() {},
+      async listTabs() {
+        return {
+          tabs: [{ targetId: "t-51", url: "about:blank", active: true }],
+        };
+      },
+    },
+    async () => {
+      const task = await taskSpace("explicit new", { reuse: false });
+      assert.equal(task.spaceId, 51);
+    },
+  );
+  assert.deepEqual(noReuseCalls, [["createTaskSpace", "explicit new"]]);
+});

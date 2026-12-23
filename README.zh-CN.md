@@ -22,7 +22,7 @@
 
 用 CDP 直连普通 Chrome，一上来就被认成机器人，只有一个临时 Profile，人也插不进来。现有的 AI 浏览器解决了外壳问题，但打字还是机器速度，也只有一个身份。卡米浏览器就是为了把这两块补齐而做的。
 
-本仓库包含 `@kamibrowser/sdk` 和 `kami-browser` Agent Skill。
+本仓库包含 `@kamibrowser/sdk`、`kami-browser` Agent Skill 和 `kami/mcp` stdio MCP 服务器。
 
 ## 快速开始
 
@@ -61,7 +61,9 @@ Agent 会选中这个环境，在自己的 Space 里打开页面、读取快照�
 | **一个账号一个环境** | 每个环境的 Cookie 和存储相互隔离，有自己的指纹（时区、语言、硬件、屏幕、Canvas）和自己的 HTTP/SOCKS 代理。内置纽约、东京、伦敦、上海等 10 个身份模板。 |
 | **拟人输入，默认开启** | 鼠标沿曲线移动，落在元素内自然的位置；逐键输入，节奏不均。在看行为的机器人检测上，卡米被判为真人，其他 AI 浏览器被判为机器人。 |
 | **内置人机交接** | `task_handoff` 把窗口交给你处理登录、验证码、支付。你一碰页面就接管；交还后 Agent 接着干。 |
-| **并行 Space** | 每个任务一个真实浏览器窗口，在总览里实时可见。多个账号、多个任务同时跑。 |
+| **并行 Space 与自动复用** | 每个任务一个真实浏览器窗口，在总览里实时可见；后台未占用的 Space 会自动接管复用，避免打开大量重复窗口。 |
+| **内置 2FA / OTP** | 支持 TOTP 动态码、邮箱 OTP（窗口读取 / HTTP JSON）、短信 OTP（本地回环 Webhook / HTTP 轮询 / Twilio）与页面自动填充；密钥原生加密存储，绝不回传给 Agent。 |
+| **多平台与自动更新** | 支持 macOS（Apple Silicon & Intel）、Windows x64 与 Linux x64，后台下载校验后一键重启更新，并提供菜单栏「检查更新…」入口。 |
 | **精简快照** | 带可点击 ref 的结构化页面文本，体积只有其他 AI 浏览器的一小部分，每看一次页面更省 token。 |
 | **任何 Agent 都能接入** | Node SDK、适配 Claude Code / Codex / Cursor 等的 Skill，以及覆盖环境、任务、人机交接的 MCP 服务器。 |
 
@@ -93,8 +95,16 @@ Agent 会选中这个环境，在自己的 Space 里打开页面、读取快照�
 
 | 路径 | 内容 |
 |---|---|
-| [`package/kami-browser`](package/kami-browser) | `@kamibrowser/sdk`：`TaskSpace`、`Page`、带 ref 的快照、拟人输入 |
+| [`package/kami-browser`](package/kami-browser) | `@kamibrowser/sdk`：`TaskSpace`、`Page`、带 ref 的快照、拟人输入、2FA/OTP 辅助方法 |
 | [`skills/kami-browser`](skills/kami-browser) | `kami-browser` Agent Skill 和站点经验 |
+| [`kami/mcp`](kami/mcp) | stdio MCP 服务器（环境、任务、人机交接与 2FA/OTP 工具） |
+
+### MCP 服务器
+
+```bash
+claude mcp add kamibrowser -- node /absolute/path/to/kami-browser/kami/mcp/server.mjs
+codex mcp add kamibrowser -- node /absolute/path/to/kami-browser/kami/mcp/server.mjs
+```
 
 ```bash
 cd package/kami-browser

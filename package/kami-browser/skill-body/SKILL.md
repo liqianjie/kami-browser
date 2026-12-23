@@ -42,24 +42,18 @@ console.log(task.spaceId);
 
 ### PowerShell
 
-PowerShell has no heredoc, and Windows PowerShell 5.1 drops the double quotes
-inside an argument when it calls a native program, which splits the script into
-several arguments. Do not pass a script that contains double quotes or spans
-several lines to `-e`. Write it to a UTF-8 `.mjs` file instead and evaluate an
-ASCII-only one-line entry point, which needs no double quotes of its own:
+PowerShell has no heredoc, and Windows PowerShell 5.1 drops double quotes when
+calling a native program, splitting multi-line scripts. Do not pass multi-line
+or double-quoted scripts to `-e`. Write a UTF-8 `.mjs` file and evaluate an
+ASCII-only one-liner instead:
 
 ```powershell
 kami-browser nodejs -e "await import('file:///C:/Users/<name>/kami/task.mjs')"
 ```
 
-The imported module runs with the same helpers and `console` as an inline
-script, so the whole task belongs in the `.mjs` file. Use forward slashes in the
-`file:///` URL. Non-ASCII content such as Chinese text must stay inside the
-file: never put it in a `-e` argument.
-
-Do not pipe the file in with `Get-Content`. Windows PowerShell 5.1 reads a UTF-8
-file as ANSI and sends ASCII to native programs, which corrupts non-ASCII text
-and truncates strings. PowerShell has no `<` input redirection either.
+Use forward slashes in `file:///`; keep non-ASCII text inside the `.mjs` file.
+Do not pipe with `Get-Content` (5.1 sends ANSI and corrupts non-ASCII text) or
+use `<` redirection (unsupported).
 
 ### cmd
 
@@ -122,14 +116,16 @@ and diagnose the CLI or installation only if it fails.
 
 ## Spaces, rounds, and pages
 
-- Use exactly one TaskSpace for the entire user goal. Create it once, print its
-  `spaceId`, and resume that same space in later rounds. Use multiple spaces
-  only when the user explicitly requests them.
-- Task space names are unique. `taskSpace(name)` resumes your own space with
-  that name instead of creating a second one. If the name belongs to a
-  user-owned space, it fails with `KAMI_TASK_SPACE_NAME_IN_USE`: ask the user
-  whether to work in that space (then `claimTaskSpace(id)`), or pick another
-  name.
+- Use exactly one TaskSpace for the entire user goal; print its `spaceId` and
+  resume that same space in later rounds (use multiple spaces only when asked).
+- `taskSpace(name, { url?, profileId?, reuse? })` resumes your named space or
+  auto-claims any unoccupied background space (`visible: false`,
+  `claimable: true`) in the same environment — preferring same URL/origin, same
+  name, idle agent spaces, then any background space. Pass `{ url }` when known
+  to reuse matching tabs; pass `{ reuse: false }` only when asked for a new space.
+- Displayed spaces (`visible: true`), `waiting_user`, and active agent spaces
+  are never auto-claimed; a displayed user-owned name fails with
+  `KAMI_TASK_SPACE_NAME_IN_USE` (ask the user before `claimTaskSpace(id)`).
 - Never use a new TaskSpace to recover from a stuck, blocked, timed-out, or
   unexpected Page. Recover within the existing space; if it cannot continue,
   stop and ask the user.
@@ -152,8 +148,8 @@ await source.goto("https://example.com/releases");
 Each environment (profile) is a separate account with its own sign-ins,
 fingerprint and proxy. Without a request from the user, stay in the default
 environment. When the user names an account or wants several, call
-`profiles()`, pick by `name`, and create one space per account with its
-`profileId` (closed environments open automatically; new spaces only):
+`profiles()`, pick by `name`, and pass `profileId` (closed environments open
+automatically):
 
 ```js
 const shop = (await profiles()).find((p) => p.name === "店铺 A");
@@ -529,13 +525,14 @@ const task = await takeOverTaskSpace(7);
 const userPage = task.userPage();
 ```
 
-Adopt `userPage` if it is unmanaged. Use `waitForControl()` only when the current
-script must wait in place. Claim a user-owned or inactive space only when the
-user explicitly asks; this includes a space you finished with kept Pages, which
-`takeOverTaskSpace()` cannot resume. Find its numeric id first; names may be
-duplicated. `listTaskSpaces()` entries expose that id as `id` (`spaceId` exists
-only on a TaskSpace handle), so pass `entry.id` to `claimTaskSpace()` or
-`taskSpace()`:
+Adopt `userPage` if unmanaged. Use `waitForControl()` only to wait in place.
+Claim a displayed (`visible: true`) user-owned space only when the user asks;
+unoccupied background spaces (`visible: false`, `claimable: true`) are reused
+automatically by `taskSpace(name, { url? })`, while resuming a finished space by
+id still uses `claimTaskSpace(id)` (`takeOverTaskSpace()` cannot resume ended
+tasks). `listTaskSpaces()` exposes `id`, `visible`, `claimable`,
+`isDefaultProfile`, and `tabs` (`spaceId` exists only on a TaskSpace handle), so
+pass `entry.id` to `claimTaskSpace()` or `taskSpace()`:
 
 ```js
 const spaces = await listTaskSpaces();
@@ -574,6 +571,10 @@ If the final output contains `[kami-browser:notice]`, finish the current browser
 task, tell the user a KamiBrowser update is available, and run
 `kami-browser upgrade` only with their approval. Run `kami-browser skill` again
 after the upgrade.
+
+## 2FA / OTP
+
+Use `listTotp()`, `getTotpCode({ id?, query? })`, `fetchEmailOtp({ keyword?, notBeforeMs? })`, `fetchSmsOtp({ keyword?, phone?, notBeforeMs? })`, and `fillOtp(codeOrOptions)` (`{ source: "totp"|"email"|"sms", ... }`). Secrets stay encrypted in KamiBrowser and are never returned.
 
 ## Clearing cookies, cache, and storage
 

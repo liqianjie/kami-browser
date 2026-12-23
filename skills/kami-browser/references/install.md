@@ -33,9 +33,27 @@ or, from any directory:
 curl -fsSL https://kamibrowser.com/install.sh | sh
 ```
 
+## Install on Windows (x64)
+
+The release manifest lists a Windows build under `platforms.win32-x64` with its own `version`, `url` and `sha256`. Windows SmartScreen may warn when the installer runs; tell the user before they install it. There is no install script for Windows. Ask the user before downloading or running anything, then, in PowerShell:
+
+```powershell
+$release = (Invoke-RestMethod https://kamibrowser.com/releases/latest.json).platforms.'win32-x64'
+$setup = Join-Path $env:TEMP (Split-Path $release.url -Leaf)
+Invoke-WebRequest $release.url -OutFile $setup
+if ((Get-FileHash $setup -Algorithm SHA256).Hash.ToLower() -ne $release.sha256) { throw 'sha256 mismatch: do not run this installer' }
+Start-Process $setup -Wait
+```
+
+If `platforms.win32-x64` is missing, there is no Windows release; tell the user and stop. The installer installs per user to `%LOCALAPPDATA%\KamiBrowser` and needs no administrator rights. Builds that show their version at the end of the browser menu's `更多` submenu update themselves: when a newer release is downloaded and verified, the toolbar shows `重新启动即可更新`, and clicking it closes KamiBrowser, installs the update and reopens it. Older builds update by running the new installer with KamiBrowser closed: the installer cannot replace files of a running browser.
+
+On every start KamiBrowser writes the `kami-browser` command to `%USERPROFILE%\.local\bin`: `kami-browser.cmd` for PowerShell and cmd, and an extensionless `kami-browser` for Git Bash. It never edits `PATH`, and that directory is usually not on the Windows `PATH`. Git Bash setups often include it; otherwise add it for the session (`$env:Path = "$env:USERPROFILE\.local\bin;$env:Path"` in PowerShell, `export PATH="$HOME/.local/bin:$PATH"` in Git Bash) or call the command by its full path. The command needs Node.js 22 or newer on `PATH`, or `KAMI_BROWSER_NODE` set to a `node.exe`. As on macOS, it installs this entry Skill into `%USERPROFILE%\.agents\skills\kami-browser` when it is missing.
+
+The command reaches the browser through a local named pipe (`\\.\pipe\kami-agent-...`) that only the current Windows user can open. Its address and a credential are in `%LOCALAPPDATA%\KamiBrowser\User Data\Default\KamiAgentEndpoint.json`, written while KamiBrowser runs. Never print or share that file. If `kami-browser nodejs` says KamiBrowser is not running, start KamiBrowser and retry. If the file is missing while KamiBrowser runs, the installed build predates Windows agent support; update KamiBrowser.
+
 ## Other platforms
 
-There is no Windows or Linux build yet. Tell the user and stop.
+There is no Linux or macOS Intel build yet. Tell the user and stop.
 
 ## After installing: confirm `kami-browser` is available
 
@@ -45,7 +63,7 @@ Once the app is open and the user has finished any first-run steps, confirm the 
 command -v kami-browser
 ```
 
-If it is not found, check `~/.local/bin` and retry:
+If it is not found, check `~/.local/bin` and retry (on Windows see the PATH notes in the Windows section):
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -74,7 +92,8 @@ Run `kami-browser skill` and follow its output.
 
 ## Troubleshooting
 
-- **Not macOS**: the script supports macOS only.
+- **Not macOS**: the script supports macOS only. On Windows, follow the Windows section.
+- **Windows: `kami-browser` not found**: add `%USERPROFILE%\.local\bin` to `PATH` or call `kami-browser.cmd` by its full path; start KamiBrowser once so it writes the command.
 - **Manifest or download failed**: the script retries 3 times; if it still fails, it is usually a network issue. Have the user check their network and retry.
 - **sha256, signature or Gatekeeper check failed**: do not bypass it. Report the exact error to the user; the download is not trustworthy as is.
 - **Upgrading**: when the guide or `kami-browser` says an update is available, run `kami-browser upgrade` only with the user's approval, then run `kami-browser skill` again.

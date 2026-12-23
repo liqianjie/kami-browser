@@ -14,11 +14,33 @@ import { join } from "node:path";
 import { PageLedgerStore, runtimeInstanceId } from "../dist/src/page-ledger.js";
 
 test("runtimeInstanceId is a pure browser-host identifier", () => {
-  const first = runtimeInstanceId(42);
-  const second = runtimeInstanceId(42);
+  const first = runtimeInstanceId(42, 7);
+  const second = runtimeInstanceId(42, 8);
 
   assert.equal(second, first);
   assert.equal(first, "browser-host:42");
+});
+
+test("runtimeInstanceId falls back to the parent pid without a browser pid", () => {
+  assert.equal(runtimeInstanceId(undefined, 7), "browser-host:7");
+  assert.equal(runtimeInstanceId(0, 7), "browser-host:7");
+  assert.equal(runtimeInstanceId("42", 7), "browser-host:7");
+});
+
+test("runtimeInstanceId keys on the binding's browser pid, not the round's parent", () => {
+  const previous = globalThis.kami;
+  const binding = Symbol.for("kamiBrowser.binding");
+  try {
+    // Two agent rounds launched from different shells share one browser run.
+    globalThis.kami = { [binding]: { browserPid: 4242 } };
+    const firstRound = runtimeInstanceId(undefined, 1001);
+    globalThis.kami = { [binding]: { browserPid: 4242 } };
+    const secondRound = runtimeInstanceId(undefined, 2002);
+    assert.equal(firstRound, "browser-host:4242");
+    assert.equal(secondRound, firstRound);
+  } finally {
+    globalThis.kami = previous;
+  }
 });
 
 async function withTempLedger(fn) {

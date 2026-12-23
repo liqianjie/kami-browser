@@ -16,7 +16,7 @@ APP_NAME="KamiBrowser"
 APP_BUNDLE_NAME="$APP_NAME.app"
 APP_DIRS="${KAMI_BROWSER_APP_DIRS:-/Applications $HOME/Applications}"
 CLI_NAME="kami-browser"
-SOURCE_URL="https://github.com/kamibrowser/kamibrowser"
+SOURCE_URL="https://github.com/liqianjie/kami-browser"
 
 TEMP_DIR=""
 MOUNT_DIR=""

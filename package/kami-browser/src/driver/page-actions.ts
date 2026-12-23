@@ -384,6 +384,46 @@ export async function clickInPage(
   }
 }
 
+// Some pages swap a field for a richer one when it is clicked (Wikipedia's search
+// box): the clicked node leaves the document and focus sits on the replacement.
+// Follow the replacement when it is an editable text field with the same
+// accessible name, as a person keeps typing into the box under the cursor.
+async function swappedFillTarget(
+  services: PageActionServices,
+  sessionId: string,
+  objectId: string,
+): Promise<string | undefined> {
+  const source = `function swappedFillTarget() {
+    const view = this.ownerDocument.defaultView;
+    const shown = (el) => { const r = el.getBoundingClientRect(); const s = view?.getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s?.visibility !== "hidden" && s?.display !== "none"; };
+    if (this.isConnected && shown(this)) return null;
+    const active = this.ownerDocument.activeElement;
+    if (!active || active === this) return null;
+    const editable = active.isContentEditable ||
+      ((active.nodeName === "INPUT" || active.nodeName === "TEXTAREA") && !active.disabled && !active.readOnly);
+    const label = (el) => (el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || "").trim();
+    return editable && label(active) !== "" && label(active) === label(this) ? active : null;
+  }`;
+  try {
+    const response = (await services.cdp(
+      "Runtime.callFunctionOn",
+      {
+        functionDeclaration: source,
+        objectId,
+        returnByValue: false,
+        awaitPromise: false,
+      },
+      sessionId,
+    )) as { result?: { objectId?: string; subtype?: string } };
+    return response?.result?.subtype === "null"
+      ? undefined
+      : response?.result?.objectId;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Focus, replace, and notify an input-like element in one target session. */
 export async function fillInPage(
   services: PageActionServices,
@@ -448,6 +488,12 @@ export async function fillInPage(
       } catch {
         // The preparation below focuses the field without a pointer.
       }
+      actionObjectId =
+        (await swappedFillTarget(
+          services,
+          resolved.sessionId,
+          actionObjectId,
+        )) ?? actionObjectId;
     }
     const preparationSource = `function fillPreparation(value, clearFirst) {
       ${ACTION_TARGET_STATE_HELPERS}
